@@ -48,6 +48,14 @@ local function finish(now)
     session.readyAt = math.max(session.readyAt, now + 0.2)
 end
 
+local function setCorridors(report, now)
+    if not report.strike or not report.vigor or report.strike == report.vigor then
+        return stop("Prepare both Chi Strike and Spirit Vigor before starting.")
+    end
+    session.corridors = report
+    finish(now)
+end
+
 local function roundtime(vitals, now)
     local delay = tonumber(vitals.roundtime)
     if delay and delay >= 0 and session.gmcpDelay ~= delay then
@@ -136,6 +144,9 @@ local function tick()
         return stop("The room changed outside the verified route.")
     end
     if pending then
+        if pending.kind == "corridors" and pending.rowsUntil and now >= pending.rowsUntil then
+            return setCorridors(pending.report, now)
+        end
         if not canAct(now) and pending.kind ~= "walk" then return end
         if pending.doneAt and now >= pending.doneAt then
             finish(now)
@@ -191,13 +202,9 @@ local function observeReport(pending, line, now)
             for kind, spell in pairs(actions) do
                 if name == spell.name:lower() then pending.report[kind] = tonumber(number) end
             end
+            if pending.report.strike and pending.report.vigor then pending.rowsUntil = now + 0.5 end
         elseif prompt(line) then
-            if not pending.report.strike or not pending.report.vigor
-                or pending.report.strike == pending.report.vigor then
-                return stop("Prepare both Chi Strike and Spirit Vigor before starting.")
-            end
-            session.corridors = pending.report
-            return finish(now)
+            return setCorridors(pending.report, now)
         end
         return
     end
@@ -393,7 +400,7 @@ function grind.command(action)
                 or stages[session.stage]
             rows[#rows + 1] = {"Activity", activity}
             rows[#rows + 1] = {"Practice room", session.home}
-            rows[#rows + 1] = {"Spellcasting uses (last report)", session.uses or "Checking"}
+            rows[#rows + 1] = {"Spellcasting uses", session.uses or "Checking"}
             rows[#rows + 1] = {"Disruption weaves", session.runes and session.runes.disruption or "Checking"}
             rows[#rows + 1] = {"Vigor weaves", session.runes and session.runes.vigor or "Checking"}
         end
