@@ -46,10 +46,37 @@ if not config.version then
 end
 
 if entries[name] then entries[name].dispose() end
+local function trainingPath(player)
+    return package.directory .. "/training-" .. player:lower() .. ".txt"
+end
+
+local function savedTraining(player)
+    if type(player) ~= "string" or not player:match("^[A-Za-z][A-Za-z'%-]*$") then return end
+    local file = io.open(trainingPath(player), "r")
+    if not file then return end
+    local data = file:read(80)
+    file:close()
+    local home, rank = (data or ""):match("^(%d+) (%d+)\n$")
+    if home then return {home = tonumber(home), rank = tonumber(rank)} end
+end
+
+local function saveTraining(player, home, rank)
+    if not home then return not savedTraining(player) or os.remove(trainingPath(player)) end
+    if not package.ensureDirectory() then return false end
+    local path = trainingPath(player)
+    local file = io.open(path .. ".tmp", "w")
+    if not file then return false end
+    local wrote = file:write(("%d %d\n"):format(home, rank))
+    local closed = file:close()
+    return wrote and closed and os.rename(path .. ".tmp", path)
+end
+
 local engine = makeEngine({
     statusBox = coreClient.call("statusBox", makeStatusBox()),
     version = package.version,
     say = package.say,
+    savedTraining = savedTraining,
+    saveTraining = saveTraining,
 })
 package.isRunning = engine.isRunning
 package.pauseForUpdate = engine.pauseForUpdate

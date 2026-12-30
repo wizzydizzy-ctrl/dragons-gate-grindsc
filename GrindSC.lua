@@ -1,18 +1,25 @@
 local options = ...
 local say = options.say
 local grind = {}
-local session, timer, sending
+local session, timer, sending, resumeTimer
 local handlers = {}
 
-local shop, entrance, garden = 1637, 9802, 9803
--- Both sides of the rune shop door and the two adjacent sections of Magick Lane.
-local toShop = {
-    [9801] = {"south", entrance},
-    [garden] = {"north", entrance},
-    [entrance] = {"go door", shop},
+local shop, garden, trainer = 1637, 9803, 1635
+-- Links walked in the player logs, with room IDs from the map and room records.
+local routes = {
+    [1295] = {{9800, "south"}},
+    [9800] = {{1295, "north"}, {9801, "south"}, {9804, "go gate"}},
+    [9801] = {{9800, "north"}, {9802, "south"}, {6259, "go door"}},
+    [9802] = {{9801, "north"}, {garden, "south"}, {shop, "go door"}},
+    [garden] = {{9802, "north"}, {1638, "go door"}},
+    [1638] = {{garden, "go door"}},
+    [shop] = {{9802, "go door"}},
+    [6258] = {{6259, "go curt"}},
+    [6259] = {{6258, "go curt"}, {9801, "go door"}},
+    [9804] = {{9800, "go gate"}, {1636, "go arch"}},
+    [1636] = {{9804, "go arch"}, {trainer, "south"}},
+    [trainer] = {{1636, "north"}},
 }
-local fromShop = {"go door", entrance}
-local fromEntrance = { [garden] = {"south", garden}, [9801] = {"north", 9801} }
 local actions = {
     strike = {name = "Chi Strike", rune = "disruption", delay = 5},
     vigor = {name = "Spirit Vigor", rune = "vigor", delay = 12},
@@ -86,9 +93,23 @@ local function blockedRoom(now)
     session.checkRoomAt = now + 10
 end
 
-local function walk(step)
+local function walk(room, destination)
+    local queue, seen, step = {room}, {[room] = true}, {}
+    local index = 1
+    while queue[index] and not step[destination] do
+        local from = queue[index]
+        for _, link in ipairs(routes[from] or {}) do
+            local to = link[1]
+            if not seen[to] then
+                seen[to], step[to] = true, step[from] or link
+                queue[#queue + 1] = to
+            end
+        end
+        index = index + 1
+    end
+    step = step[destination]
     if not step then return stop("No verified route to the next room.") end
-    issue(step[1], "walk", step[2])
+    issue(step[2], "walk", step[1])
 end
 
 local function renewOrReturn(room)
@@ -136,7 +157,12 @@ local function tick()
     end
     roundtime(vitals, now)
 
-    if pending and pending.kind == "walk" and room == pending.value then
+    if session.stage == "training" then
+        if now >= session.trainingDeadline then return stop("Waiting for training to finish. Restart when back at the Mages Guild.") end
+        if not canAct(now) or not session.trainingCheckAt or now < session.trainingCheckAt or room ~= trainer then return end
+        session.stage, session.room = "verify training", room
+        return issue("skill", "skill")
+    elseif pending and pending.kind == "walk" and room == pending.value then
         session.room = room
         finish(now)
         pending = nil
@@ -164,16 +190,23 @@ local function tick()
     if not canAct(now) then return end
     if vitals.weapon_readied ~= false then return stop("Free your weapon hand before casting. A shield can stay ready.") end
     if not session.skillAt then return issue("skill", "skill") end
+    if session.trainReady then
+        session.stage, session.trainReady = "trainer", nil
+        say("Spellcasting is ready. Going to the Mages Guild trainer.")
+    end
+    if session.stage == "trainer" then
+        if room ~= trainer then return walk(room, trainer) end
+        return issue("train raise 54", "train", nil, 15)
+    end
     if not session.corridors then return issue("info runespells", "corridors") end
     if not session.runes then return issue("info magick", "runes") end
 
     if session.stage == "shop" then
         if room == shop then return renewOrReturn(room) end
-        return walk(toShop[room])
+        return walk(room, shop)
     end
     if session.stage == "return" then
-        if room == shop then return walk(fromShop) end
-        if room ~= session.home then return walk(room == entrance and fromEntrance[session.home]) end
+        if room ~= session.home then return walk(room, session.home) end
         session.stage, session.private, session.checkRoomAt = "practice", false, nil
         say("Back at the practice spot.")
     end
@@ -189,8 +222,20 @@ local function observeReport(pending, line, now)
         local remaining, rank = line:match("^%*?spellcasting%s+(%d+)%s+(%d+)$")
         if not remaining then return end
         session.uses, session.rank = tonumber(remaining), tonumber(rank)
-        if session.uses == 0 then return stop("Spellcasting is ready to train.") end
         if session.rank < 2 then return stop("Hand Cleric practice needs rank 2 Spellcasting for Spirit Vigor.") end
+        if session.stage == "verify training" then
+            if session.uses == 0 or session.rank <= session.trainingRank then
+                if now >= session.trainingDeadline then return stop("The new Spellcasting rank has not been confirmed.") end
+                session.stage, session.trainingCheckAt = "training", now + 4
+                return finish(now)
+            end
+            session.stage, session.trainingRank = "return", nil
+            session.corridors, session.runes = nil, nil
+            if not options.saveTraining(session.name, nil) then say("Could not clear the saved training return.") end
+            say("Spellcasting is now rank " .. session.rank .. ". Returning to practice.")
+        elseif session.uses == 0 then
+            session.trainReady = true
+        end
         session.skillAt, session.weaves = now, 0
         return finish(now)
     end
@@ -256,8 +301,21 @@ local function observe(text)
         or line == "you must stand up first!" or line:match("^your .+ takes %d+ points? of .+ damage!") then
         return stop(text)
     end
-    if line:find("ready to train", 1, true) and line:find("spellcasting", 1, true) then
-        return stop("Spellcasting is ready to train.")
+    if session.stage == "practice" and (line == "you now feel prepared to train further in spellcasting."
+        or line == "you are ready to train your skill in spellcasting.") then
+        session.trainReady = true
+        return
+    end
+    if session.stage == "training" then
+        if line:match("^as this character is out%-of%-play until ") then
+            return stop("Training started. GrindSC will return to practice when you log back in on this character.")
+        end
+        if line:match("^because you are still a relative novice ") then
+            session.trainingCheckAt = now + 2
+        elseif session.trainingCheckAt and prompt(line) then
+            session.trainingCheckAt = math.min(session.trainingCheckAt, now + 0.5)
+        end
+        return
     end
     local delay = tonumber(line:match("^%[([%d.]+) sec%. delay%]$"))
     if delay then
@@ -279,6 +337,30 @@ local function observe(text)
 
     local kind = pending.kind
     if kind == "runes" or kind == "corridors" or kind == "skill" then return observeReport(pending, line, now) end
+    if kind == "train" then
+        if line == "there you are given advanced instruction in the spellcasting skill until your return." then
+            session.stage, session.trainingRank = "training", session.rank
+            session.trainingDeadline = now + 30
+            if not options.saveTraining(session.name, session.home, session.rank) then
+                say("Could not save the return route if training logs you out.")
+            end
+            return finish(now)
+        end
+        if line:find("while in combat", 1, true) then
+            session.readyAt = now + 5
+            return finish(now)
+        end
+        if line:match("^you .-must wait") or line:match("^come back ") or line:match("^you .-recently trained")
+            or line:match("^you .-locked out") then
+            session.readyAt = now + 60
+            say("Training is locked. Checking again in 60 seconds.")
+            return finish(now)
+        end
+        if line == "we do not offer that skill here." or line:match("^there is no training hall here")
+            or line:match("^you are not ready to advance") or line:match("^you cannot afford")
+            or line:match("^you don't have .- coins?") or line:match("^you don't have .- fee") then return stop(text) end
+        return
+    end
     if actions[kind] then return observeCast(pending, line, now) end
     if kind == "room" and DGAutoLight and DGAutoLight.waitForLocalLight
         and DGAutoLight.waitForLocalLight(session, text) then
@@ -327,8 +409,17 @@ local function start()
     if not tostring(status.class):lower():find("cleric", 1, true) then
         return say("GrindSC currently supports Hand Clerics.")
     end
-    if not toShop[room] and room ~= shop then return say("Start near Ragarn's Runes on Magick Lane.") end
-    local home = fromEntrance[room] and room or garden
+    if not routes[room] then return say("Start in a mapped room near Ragarn's Runes on Magick Lane.") end
+    local saved = room == trainer and options.savedTraining(status.name)
+    if saved and routes[saved.home] and saved.rank then
+        local now = getEpoch()
+        begin({name = status.name, room = room, home = saved.home, stage = "training",
+            trainingRank = saved.rank, trainingCheckAt = now + 0.75, trainingDeadline = now + 30,
+            readyAt = now + 0.2, weaves = 0, renewed = {}})
+        if session then say("Checking the completed Spellcasting training before returning to practice.") end
+        return
+    end
+    local home = room == shop and garden or room
     local stage = room == home and "practice" or room == shop and "shop" or "return"
     begin({name = status.name, room = room, home = home, stage = stage,
         readyAt = getEpoch() + 0.2, weaves = 0, renewed = {}})
@@ -339,7 +430,24 @@ local function event(name, callback)
     handlers[#handlers + 1] = registerAnonymousEventHandler(name, callback)
 end
 
-local output = tempRegexTrigger("^(.+)$", function() if session then observe(matches[2]) end end)
+local function resumeTraining(name, attempts)
+    resumeTimer = nil
+    if session or not options.savedTraining(name) then return end
+    local status, room, vitals = game()
+    if type(status.name) == "string" and status.name:lower() == name:lower() and room == trainer
+        and (tonumber(vitals.hp) or 0) > 0 then return start() end
+    if attempts < 10 then resumeTimer = tempTimer(1, function() resumeTraining(name, attempts + 1) end) end
+end
+
+local output = tempRegexTrigger("^(.+)$", function()
+    local line = matches[2]
+    if session then return observe(line) end
+    local name = line:match("^Welcome to Dragon's Gate, ([A-Za-z][A-Za-z'%-]*)!")
+    if name and options.savedTraining(name) then
+        if resumeTimer then killTimer(resumeTimer) end
+        resumeTimer = tempTimer(1, function() resumeTraining(name, 1) end)
+    end
+end)
 event("sysDisconnectionEvent", function() if session then stop("Disconnected.") end end)
 event("gmcp.Room.WrongDir", function()
     if session and session.pending and session.pending.kind == "walk" then stop("The game rejected the route.") end
@@ -380,6 +488,7 @@ end
 
 function grind.dispose()
     stop()
+    if resumeTimer then killTimer(resumeTimer); resumeTimer = nil end
     killTrigger(output)
     for _, id in ipairs(handlers) do killAnonymousEventHandler(id) end
 end
@@ -390,11 +499,17 @@ function grind.command(action)
         if session then return say("Already active.") end
         return start()
     end
-    if action == "stop" then return stop("Stopped.") end
+    if action == "stop" then
+        local status = game()
+        if status.name and options.savedTraining(status.name)
+            and not options.saveTraining(status.name, nil) then say("Could not clear the saved training return.") end
+        return stop("Stopped.")
+    end
     if action == "status" then
         local rows = {{"Session", session and "RUNNING" or "STOPPED", session and "green" or "red"}}
         if session then
-            local stages = {shop = "Renewing runes", ["return"] = "Returning to practice", practice = "Practicing"}
+            local stages = {shop = "Renewing runes", ["return"] = "Returning to practice", practice = "Practicing",
+                trainer = "Going to the Mages Guild", training = "Waiting for training", ["verify training"] = "Checking new rank"}
             local activity = session.pending and session.pending.kind
                 or (session.stage == "practice" and session.private == false and "Waiting for an empty room")
                 or stages[session.stage]

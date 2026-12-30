@@ -12,7 +12,7 @@ lua installPackage("https://github.com/wizzydizzy-ctrl/dragons-gate-grindsc/rele
 
 ## Use
 
-Start in the garden outside the Herbalist on Magick Lane (room **9803**), or on the stretch of Magick Lane immediately north of the rune shop (room **9801**). GrindSC returns to the room you start in. Starting at Ragarn’s Runes or directly outside the shop uses the garden as the practice spot.
+Start in the Herbalist or its garden, either room of Alroch’s Workshop, the nearby stretch of Magick Lane from the Herbalist to the Platform to Sa, or on the guild approach at Cobblestone Path or in the Mages Guild hallway or trainer room. GrindSC returns to your starting room. Starting inside Ragarn’s Runes uses the Herbalist garden as the practice spot.
 
 ```text
 grindsc
@@ -26,14 +26,15 @@ The bare command starts or stops the session. You can also use `grindsc start`.
 
 - A Hand Cleric with Spellcasting rank 2 or higher, GMCP enabled, and **Chi Strike** and **Spirit Vigor** prepared in any corridor slots.
 - A free weapon hand. A shield can stay readied.
-- Disruption and Vigor runes and enough coin for renewal. Only the depleted runes are renewed.
+- Disruption and Vigor runes and enough coin for renewal and the Mages Guild training fee. Only the depleted runes are renewed.
 
 ## Practice and renewal
 
 - Checks the prepared corridors and rune counts at startup. It waits for each Chi Strike’s roundtime before the next cast. The game can reject the buff as already active and still award practice.
 - Casts Spirit Vigor below 20 fatigue, with at least 3 fatigue available to pay for the spell. It waits for the result before moving or casting again.
 - Confirms depleted charges before walking to the shop. It waits for the shop’s confirmation and refreshes the rune count before leaving.
-- Waits for a clear practice spot when other players are present. It stops if attacked, a walk or renewal fails, or Spellcasting is ready to train. Training is manual.
+- At zero Spellcasting uses, walks to the Mages Guild trainer and sends `train raise 54`. It confirms the new rank before returning and resuming. If the game sends you to the menu for timed training, log back in on that character after training finishes. GrindSC saves the return route and resumes from the trainer.
+- Waits for a clear practice spot when other players are present. It stops if attacked or if a route, renewal, or training reply cannot be confirmed.
 - Works with AutoLight if it is installed and the room is too dark for the practice check.
 
 ## Updates
