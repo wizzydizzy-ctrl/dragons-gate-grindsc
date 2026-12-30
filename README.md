@@ -26,13 +26,14 @@ The bare command starts or stops the session. You can also use `grindsc start`.
 
 - A Hand Cleric with Spellcasting rank 2 or higher, GMCP enabled, and **Chi Strike** and **Spirit Vigor** prepared in any corridor slots.
 - A free weapon hand. A shield can stay readied.
-- Disruption and Vigor runes and enough coin for renewal and the Mages Guild training fee. Only the depleted runes are renewed.
+- Disruption and Vigor runes and enough coin for renewals and the Mages Guild training fee.
 
 ## Practice and renewal
 
 - Checks the prepared corridors and rune counts at startup. It waits for each Chi Strike’s roundtime before the next cast. The game can reject the buff as already active and still award practice.
 - Casts Spirit Vigor below 20 fatigue, with at least 3 fatigue available to pay for the spell. It waits for the result before moving or casting again.
-- Confirms depleted charges before walking to the shop. It waits for the shop’s confirmation and refreshes the rune count before leaving.
+- Confirms a rune is empty before walking to the shop. While there, it also renews the other rune if it has five or fewer weaves left. It confirms each refill before leaving.
+- Uses recent DGHUD rune and Spellcasting reports when available. If a needed report is missing or stale, GrindSC can request it directly.
 - At zero Spellcasting uses, walks to the Mages Guild trainer and sends `train raise 54`. It confirms the new rank before returning and resuming. If the game sends you to the menu for timed training, log back in on that character after training finishes. GrindSC saves the return route and resumes from the trainer.
 - Waits for a clear practice spot when other players are present. It stops if attacked or if a route, renewal, or training reply cannot be confirmed.
 - Works with AutoLight if it is installed and the room is too dark for the practice check.

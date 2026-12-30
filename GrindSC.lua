@@ -25,6 +25,7 @@ local actions = {
     vigor = {name = "Spirit Vigor", rune = "vigor", delay = 12},
 }
 local fatigueThreshold, spellCost = 20, 3
+local runeNames, topUpAt = {"disruption", "vigor"}, 5
 local movement = {
     n=true, s=true, e=true, w=true, ne=true, nw=true, se=true, sw=true, u=true, d=true, ["in"]=true,
     north=true, south=true, east=true, west=true, northeast=true, northwest=true,
@@ -112,15 +113,110 @@ local function walk(room, destination)
     issue(step[2], "walk", step[1])
 end
 
-local function renewOrReturn(room)
-    if room ~= shop then return stop("Rune renewal requires Ragarn's Runes.") end
-    for _, kind in ipairs({"strike", "vigor"}) do
-        local rune = actions[kind].rune
-        if session.runes[rune] == 0 then
-            if session.renewed[rune] then return stop("The shop reported success, but " .. rune .. " is still empty.") end
-            return issue("shop renew " .. rune, "renew", rune, 15)
+local function currentHud()
+    local hud = DGHUD and DGHUD.controller
+    local state = hud and hud.last_state
+    local name = state and state.character and state.character.name
+    if type(name) == "string" and name:lower() == session.name:lower() then return hud end
+end
+
+local function hudReport(hud, command, section, now, maxAge)
+    local refresh = hud and hud.quiet_refresh
+    local snapshot = hud and hud.collector and hud.collector.snapshot
+    local report = snapshot and snapshot[section]
+    local stamp = refresh and refresh.updated and refresh.updated[command]
+    if type(stamp) == "number" and stamp <= now and now - stamp <= maxAge
+        and report and type(report.items) == "table" then return report, stamp end
+end
+
+local function requestReport(hud, command, kind, now)
+    local refresh = hud and hud.quiet_refresh
+    local batch = refresh and refresh.active
+    local capture = hud and hud.collector and hud.collector.active
+    if (batch and batch.wanted and batch.wanted[command]) or (capture and capture.command == command) then
+        if session.waitingReport ~= kind then
+            session.waitingReport, session.waitingUntil = kind, now + 8
+        end
+        if now < session.waitingUntil then return end
+    end
+    session.waitingReport = nil
+    issue(command, kind)
+end
+
+local function readHudRunes(hud, now)
+    local report, stamp = hudReport(hud, "info magick", "runes", now, 60)
+    if not report or report == session.hudRunes then return end
+    local renewal = session.runeRenewal
+    if renewal then
+        if report == renewal.oldReport or stamp < math.floor(renewal.at) then return end
+    elseif stamp <= math.floor(session.runeAt or -1) then return end
+
+    local counts = {}
+    for _, row in ipairs(report.items) do
+        if type(row.name) == "string" then counts[row.name:lower()] = tonumber(row.remaining) end
+    end
+    if not counts.disruption or not counts.vigor then return end
+    if renewal then
+        -- A report collected in the receipt's second must show the actual refill.
+        if counts[renewal.rune] <= renewal.before then return end
+    elseif session.runesEstimated and session.runes then
+        -- The HUD may finish an earlier request after a cast. Keep the local debit.
+        for _, rune in ipairs(runeNames) do
+            if counts[rune] > session.runes[rune] then return end
         end
     end
+    session.runes, session.runesEstimated, session.runeRenewal = counts, nil, nil
+    session.hudRunes, session.runeAt, session.waitingReport = report, stamp, nil
+end
+
+local function acceptSkill(uses, rank, now)
+    if rank < 2 then return stop("Hand Cleric practice needs rank 2 Spellcasting for Spirit Vigor.") end
+    if session.stage == "verify training" then
+        if uses == 0 or rank <= session.trainingRank then
+            if now >= session.trainingDeadline then return stop("The new Spellcasting rank has not been confirmed.") end
+            session.stage, session.trainingCheckAt = "training", now + 4
+            return
+        end
+        session.stage, session.trainingRank = "return", nil
+        session.corridors, session.runes = nil, nil
+        session.runeAt = now
+        if not options.saveTraining(session.name, nil) then say("Could not clear the saved training return.") end
+        say("Spellcasting is now rank " .. rank .. ". Returning to practice.")
+    elseif uses == 0 then
+        session.trainReady = true
+    end
+    session.uses, session.rank, session.skillAt, session.weaves = uses, rank, now, 0
+end
+
+local function readHudSkill(hud, now)
+    local report, stamp = hudReport(hud, "skill", "skills", now, 90)
+    if not report or report == session.hudSkill or stamp <= math.floor(session.skillAt or -1) then return end
+    for _, row in ipairs(report.items) do
+        if type(row.name) == "string" and row.name:lower() == "spellcasting" then
+            local uses, rank = tonumber(row.remain), tonumber(row.level)
+            if not uses or not rank then return end
+            if session.stage == "verify training" and (uses == 0 or rank <= session.trainingRank) then return end
+            if session.stage ~= "verify training" and uses ~= 0 and session.lastWeaveAt
+                and stamp <= math.floor(session.lastWeaveAt) then return end
+            session.hudSkill, session.waitingReport = report, nil
+            acceptSkill(uses, rank, stamp)
+            return
+        end
+    end
+end
+
+local function renewOrReturn(room)
+    if room ~= shop then return stop("Rune renewal requires Ragarn's Runes.") end
+    local nextRune
+    for _, rune in ipairs(runeNames) do
+        local count = session.runes[rune]
+        if count == 0 and session.renewed[rune] then
+            return stop("The shop reported success, but " .. rune .. " is still empty.")
+        end
+        if count <= topUpAt and not session.renewed[rune]
+            and (not nextRune or count < session.runes[nextRune]) then nextRune = rune end
+    end
+    if nextRune then return issue("shop renew " .. nextRune, "renew", nextRune, 15) end
     session.stage = "return"
 end
 
@@ -130,10 +226,10 @@ local function cast(kind)
     issue(("invoke %d at %s"):format(slot, session.name), kind, nil, 20)
 end
 
-local function practice(fatigue, players, now)
+local function practice(fatigue, players, now, hud)
     if session.runes.disruption == 0 or session.runes.vigor == 0 then
         -- Confirm estimated exhaustion against a complete report before leaving or spending.
-        if session.runesEstimated then return issue("info magick", "runes") end
+        if session.runesEstimated then return requestReport(hud, "info magick", "runes", now) end
         session.stage, session.renewed = "shop", {}
         say("A practice rune is empty. Going to Ragarn's Runes.")
         return
@@ -142,7 +238,9 @@ local function practice(fatigue, players, now)
         if now >= (session.checkRoomAt or 0) then return issue("look", "room") end
         return
     end
-    if session.weaves >= 12 or now >= session.skillAt + 90 then return issue("skill", "skill") end
+    if session.weaves >= math.max(3, math.min(48, session.uses - 5)) or now >= session.skillAt + 240 then
+        return requestReport(hud, "skill", "skill", now)
+    end
     if not fatigue or fatigue < spellCost then return end
     if fatigue < fatigueThreshold then return cast("vigor") end
     cast("strike")
@@ -156,12 +254,12 @@ local function tick()
         return stop("Character or room is unavailable.")
     end
     roundtime(vitals, now)
+    local hud = currentHud()
 
     if session.stage == "training" then
         if now >= session.trainingDeadline then return stop("Waiting for training to finish. Restart when back at the Mages Guild.") end
         if not canAct(now) or not session.trainingCheckAt or now < session.trainingCheckAt or room ~= trainer then return end
         session.stage, session.room = "verify training", room
-        return issue("skill", "skill")
     elseif pending and pending.kind == "walk" and room == pending.value then
         session.room = room
         finish(now)
@@ -189,7 +287,15 @@ local function tick()
     end
     if not canAct(now) then return end
     if vitals.weapon_readied ~= false then return stop("Free your weapon hand before casting. A shield can stay ready.") end
-    if not session.skillAt then return issue("skill", "skill") end
+    if session.stage == "practice" or session.stage == "verify training" or not session.skillAt then
+        readHudSkill(hud, now)
+        if not session then return end
+        if session.stage == "verify training" then
+            if now >= session.trainingDeadline then return stop("The new Spellcasting rank has not been confirmed.") end
+            return requestReport(hud, "skill", "skill", now)
+        end
+        if not session.skillAt then return requestReport(hud, "skill", "skill", now) end
+    end
     if session.trainReady then
         session.stage, session.trainReady = "trainer", nil
         say("Spellcasting is ready. Going to the Mages Guild trainer.")
@@ -199,7 +305,12 @@ local function tick()
         return issue("train raise 54", "train", nil, 15)
     end
     if not session.corridors then return issue("info runespells", "corridors") end
-    if not session.runes then return issue("info magick", "runes") end
+    readHudRunes(hud, now)
+    if not session.runes then
+        -- DGHUD normally refreshes after the merchant receipt. Give it time to publish.
+        if hud and session.runeRenewal and now < session.runeRenewal.at + 4 then return end
+        return requestReport(hud, "info magick", "runes", now)
+    end
 
     if session.stage == "shop" then
         if room == shop then return renewOrReturn(room) end
@@ -210,7 +321,7 @@ local function tick()
         session.stage, session.private, session.checkRoomAt = "practice", false, nil
         say("Back at the practice spot.")
     end
-    practice(tonumber(vitals.fatigue), players, now)
+    practice(tonumber(vitals.fatigue), players, now, hud)
 end
 
 local function prompt(line)
@@ -221,23 +332,8 @@ local function observeReport(pending, line, now)
     if pending.kind == "skill" then
         local remaining, rank = line:match("^%*?spellcasting%s+(%d+)%s+(%d+)$")
         if not remaining then return end
-        session.uses, session.rank = tonumber(remaining), tonumber(rank)
-        if session.rank < 2 then return stop("Hand Cleric practice needs rank 2 Spellcasting for Spirit Vigor.") end
-        if session.stage == "verify training" then
-            if session.uses == 0 or session.rank <= session.trainingRank then
-                if now >= session.trainingDeadline then return stop("The new Spellcasting rank has not been confirmed.") end
-                session.stage, session.trainingCheckAt = "training", now + 4
-                return finish(now)
-            end
-            session.stage, session.trainingRank = "return", nil
-            session.corridors, session.runes = nil, nil
-            if not options.saveTraining(session.name, nil) then say("Could not clear the saved training return.") end
-            say("Spellcasting is now rank " .. session.rank .. ". Returning to practice.")
-        elseif session.uses == 0 then
-            session.trainReady = true
-        end
-        session.skillAt, session.weaves = now, 0
-        return finish(now)
+        acceptSkill(tonumber(remaining), tonumber(rank), now)
+        if session then return finish(now) end
     end
     if pending.kind == "corridors" then
         if line == "you have prepared the following corridors..." then pending.report = {}; return end
@@ -259,7 +355,12 @@ local function observeReport(pending, line, now)
         if pending.report.disruption == nil or pending.report.vigor == nil then
             return stop("Your rune report must include Disruption and Vigor.")
         end
-        session.runes, session.runesEstimated = pending.report, nil
+        local renewal = session.runeRenewal
+        if renewal and pending.report[renewal.rune] > 0 and pending.report[renewal.rune] <= renewal.before then
+            return stop("The shop reported success, but the " .. renewal.rune .. " count did not increase.")
+        end
+        session.runes, session.runesEstimated, session.runeRenewal = pending.report, nil, nil
+        session.runeAt = now
         return finish(now)
     end
     for rune, count in line:gmatch("([%a][%a %-]-)%s+%-%s+(%d+)%s+weaves?%s+remain") do
@@ -272,11 +373,13 @@ local function observeCast(pending, line, now)
     if line:find("don't have the required runes or charges", 1, true) then
         if session.runeRejected then return stop("The game still reports missing runes. Check your prepared spells.") end
         session.runes, session.runeRejected = nil, true
+        session.runeAt = now
         return finish(now)
     end
     if line:match("^weaving those runes cost you %d+ fps?%.$") and not pending.woven then
         pending.woven, session.runeRejected = true, nil
         session.weaves = session.weaves + 1
+        session.lastWeaveAt, session.runeAt = now, now
         session.runesEstimated = true
         session.runes[spell.rune] = math.max(0, session.runes[spell.rune] - 1)
         pending.untilAt = now + spell.delay + 12
@@ -379,6 +482,10 @@ local function observe(text)
     if kind == "renew" then
         local rune = line:match("^the ([%a%-]+) rune has been renewed as requested%.$")
         if rune == pending.value then
+            local hud = currentHud()
+            local snapshot = hud and hud.collector and hud.collector.snapshot
+            session.runeRenewal = {rune = rune, before = session.runes[rune], at = now,
+                oldReport = snapshot and snapshot.runes}
             session.renewed[rune], session.runes = true, nil
             return finish(now)
         end
