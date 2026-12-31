@@ -1,6 +1,13 @@
 # Dragon’s Gate GrindSC
 
-GrindSC practices Spellcasting for **Hand Clerics** in Mudlet. It casts Chi Strike on your character, uses Spirit Vigor when fatigue falls below 20, and visits Ragarn’s Runes to renew Disruption or Vigor when either rune runs out.
+GrindSC practices Spellcasting for **Heart and Hand Clerics** in Mudlet. It reads the prepared spells on your current character and casts on you using the actual corridor numbers.
+
+| Cleric | Practice at 20+ fatigue | Recovery at 3–19 fatigue | Runes to renew |
+| --- | --- | --- | --- |
+| Heart | Healer’s Touch | Vigor Touch | Heal and Vigor |
+| Hand | Chi Strike | Spirit Vigor | Disruption and Vigor |
+
+With Healer’s Touch in slot 1 and Vigor Touch in slot 2, GrindSC sends `invoke 1 at <name>` for practice and `invoke 2 at <name>` for recovery. It practices even at full health.
 
 ## Install
 
@@ -30,14 +37,14 @@ The bare command starts or stops the session. You can also use `grindsc start`.
 
 ## Requirements
 
-- A Hand Cleric with Spellcasting rank 2 or higher, GMCP enabled, and **Chi Strike** and **Spirit Vigor** prepared in any corridor slots.
+- GMCP enabled and both spells for your path prepared in separate corridor slots. Heart requires Spellcasting rank 1. Hand requires rank 2.
 - A free weapon hand. A shield can stay readied.
-- Disruption and Vigor runes and enough coin for renewals and the Mages Guild training fee.
+- Both runes for your path and enough coin for renewals and the Mages Guild training fee.
 
 ## Practice and renewal
 
-- Checks the prepared corridors and rune counts at startup. It waits for each Chi Strike’s roundtime before the next cast. The game can reject the buff as already active and still award practice.
-- Casts Spirit Vigor below 20 fatigue, with at least 3 fatigue available to pay for the spell. It waits for the result before moving or casting again.
+- Checks the prepared corridors and rune counts at startup. It waits for each cast’s roundtime before the next cast. The game can reject the buff as already active and still award practice.
+- Casts the recovery spell below 20 fatigue. Below 3 fatigue, it waits until you can pay for the spell. It waits for the result before moving or casting again.
 - Confirms a rune is empty before walking to the shop. While there, it also renews the other rune if it has 10 or fewer weaves left. It confirms each refill before leaving.
 - Uses recent DGHUD rune and Spellcasting reports when available. If a needed report is missing or stale, GrindSC can request it directly.
 - With auto-train on, GrindSC walks to the Mages Guild trainer at zero Spellcasting uses and sends `train raise 54`. It confirms the new rank before returning and resuming. If the game sends you to the menu for timed training, log back in on that character after training finishes. GrindSC saves the return route and resumes from the trainer.

@@ -23,10 +23,16 @@ local routes = {
 }
 local actions = {
     strike = {name = "Chi Strike", rune = "disruption", delay = 5},
+    heal = {name = "Healer's Touch", rune = "heal", delay = 5},
     vigor = {name = "Spirit Vigor", rune = "vigor", delay = 12},
+    touch = {name = "Vigor Touch", rune = "vigor", delay = 8},
+}
+local rotations = {
+    heal = {primary = "heal", recovery = "touch", runes = {"heal", "vigor"}, rank = 1},
+    strike = {primary = "strike", recovery = "vigor", runes = {"disruption", "vigor"}, rank = 2},
 }
 local fatigueThreshold, spellCost = 20, 3
-local runeNames, topUpAt = {"disruption", "vigor"}, 10
+local topUpAt = 10
 local movement = {
     n=true, s=true, e=true, w=true, ne=true, nw=true, se=true, sw=true, u=true, d=true, ["in"]=true,
     north=true, south=true, east=true, west=true, northeast=true, northwest=true,
@@ -66,12 +72,33 @@ local function finish(now)
     session.readyAt = math.max(session.readyAt, now + 0.2)
 end
 
+local function hasPair(report, rotation)
+    local first, second = report[rotation.primary], report[rotation.recovery]
+    return first and second and first ~= second
+end
+
 local function setCorridors(report, now)
-    if not report.strike or not report.vigor or report.strike == report.vigor then
-        return stop("Prepare both Chi Strike and Spirit Vigor before starting.")
+    local heart, hand = hasPair(report, rotations.heal), hasPair(report, rotations.strike)
+    if heart and hand then return stop("Two practice pairs detected. Prepare only one pair.") end
+    if not heart and not hand then
+        return stop("Prepare Healer's Touch and Vigor Touch, or Chi Strike and Spirit Vigor.")
+    end
+    session.rotation = heart and rotations.heal or rotations.strike
+    local rotation = session.rotation
+    if session.rank < rotation.rank then
+        return stop(actions[rotation.recovery].name .. " requires Spellcasting rank " .. rotation.rank .. ".")
     end
     session.corridors = report
+    say(("Using %s (%d) and %s (%d)."):format(actions[rotation.primary].name, report[rotation.primary],
+        actions[rotation.recovery].name, report[rotation.recovery]))
     finish(now)
+end
+
+local function hasRunes(counts)
+    for _, rune in ipairs(session.rotation.runes) do
+        if counts[rune] == nil then return false end
+    end
+    return true
 end
 
 local function roundtime(vitals, now)
@@ -173,13 +200,13 @@ local function readHudRunes(hud, now)
     for _, row in ipairs(report.items) do
         if type(row.name) == "string" then counts[row.name:lower()] = tonumber(row.remaining) end
     end
-    if not counts.disruption or not counts.vigor then return end
+    if not hasRunes(counts) then return end
     if renewal then
         -- A report collected in the receipt's second must show the actual refill.
         if counts[renewal.rune] <= renewal.before then return end
     elseif session.runesEstimated and session.runes then
         -- The HUD may finish an earlier request after a cast. Keep the local debit.
-        for _, rune in ipairs(runeNames) do
+        for _, rune in ipairs(session.rotation.runes) do
             if counts[rune] > session.runes[rune] then return end
         end
     end
@@ -188,7 +215,7 @@ local function readHudRunes(hud, now)
 end
 
 local function acceptSkill(uses, rank, now)
-    if rank < 2 then return stop("Hand Cleric practice needs rank 2 Spellcasting for Spirit Vigor.") end
+    if rank < 1 then return stop("Spellcasting rank 1 or higher is required.") end
     if session.stage == "verify training" then
         if uses == 0 or rank <= session.trainingRank then
             if now >= session.trainingDeadline then return stop("The new Spellcasting rank has not been confirmed.") end
@@ -196,7 +223,7 @@ local function acceptSkill(uses, rank, now)
             return
         end
         session.stage, session.trainingRank = "return", nil
-        session.corridors, session.runes = nil, nil
+        session.corridors, session.runes, session.rotation = nil, nil, nil
         session.runeAt = now
         if not options.saveTraining(session.name, nil) then say("Could not clear the saved training return.") end
         say("Spellcasting is now rank " .. rank .. ". Returning to practice.")
@@ -226,7 +253,7 @@ end
 local function renewOrReturn(room)
     if room ~= shop then return stop("Rune renewal requires Ragarn's Runes.") end
     local nextRune
-    for _, rune in ipairs(runeNames) do
+    for _, rune in ipairs(session.rotation.runes) do
         local count = session.runes[rune]
         if count == 0 and session.renewed[rune] then
             return stop("The shop reported success, but " .. rune .. " is still empty.")
@@ -239,13 +266,13 @@ local function renewOrReturn(room)
 end
 
 local function cast(kind)
-    local spell = actions[kind]
     local slot = session.corridors[kind]
     issue(("invoke %d at %s"):format(slot, session.name), kind, nil, 20)
 end
 
 local function practice(fatigue, players, now, hud)
-    if session.runes.disruption == 0 or session.runes.vigor == 0 then
+    local rotation = session.rotation
+    if session.runes[rotation.runes[1]] == 0 or session.runes.vigor == 0 then
         -- Confirm estimated exhaustion against a complete report before leaving or spending.
         if session.runesEstimated then return requestReport(hud, "info magick", "runes", now) end
         session.stage, session.renewed = "shop", {}
@@ -260,8 +287,8 @@ local function practice(fatigue, players, now, hud)
         return requestReport(hud, "skill", "skill", now)
     end
     if not fatigue or fatigue < spellCost then return end
-    if fatigue < fatigueThreshold then return cast("vigor") end
-    cast("strike")
+    if fatigue < fatigueThreshold then return cast(rotation.recovery) end
+    cast(rotation.primary)
 end
 
 local function tick()
@@ -375,7 +402,9 @@ local function observeReport(pending, line, now)
             for kind, spell in pairs(actions) do
                 if name == spell.name:lower() then pending.report[kind] = tonumber(number) end
             end
-            if pending.report.strike and pending.report.vigor then pending.rowsUntil = now + 0.5 end
+            if hasPair(pending.report, rotations.strike) or hasPair(pending.report, rotations.heal) then
+                pending.rowsUntil = now + 0.5
+            end
         elseif prompt(line) then
             return setCorridors(pending.report, now)
         end
@@ -384,8 +413,8 @@ local function observeReport(pending, line, now)
     if line == "you have the following elemental runes available to you..." then pending.report = {}; return end
     if not pending.report then return end
     if line:match("^you may use ") or line:match("^see info runespells") or prompt(line) then
-        if pending.report.disruption == nil or pending.report.vigor == nil then
-            return stop("Your rune report must include Disruption and Vigor.")
+        if not hasRunes(pending.report) then
+            return stop("Your rune report must include " .. table.concat(session.rotation.runes, " and ") .. ".")
         end
         local renewal = session.runeRenewal
         if renewal and pending.report[renewal.rune] > 0 and pending.report[renewal.rune] <= renewal.before then
@@ -415,14 +444,15 @@ local function observeCast(pending, line, now)
         session.runesEstimated = true
         session.runes[spell.rune] = math.max(0, session.runes[spell.rune] - 1)
         pending.untilAt = now + spell.delay + 12
-        if pending.kind == "strike" then
+        if pending.kind == session.rotation.primary then
             pending.doneAt = now + spell.delay + 0.2
         else
             -- The spell's delayed response can vary by skill and stance.
             pending.doneAt = now + spell.delay + 3
         end
-    elseif pending.woven and pending.kind == "vigor"
+    elseif pending.woven and pending.kind == session.rotation.recovery
         and (line == "the prismatic aura about you slowly fades away."
+            or line == "the bluish glow upon your fingertips slowly fades away."
             or line == "the runespell loses integrity and dissipates!") then
         pending.doneAt = now + 0.4
     end
@@ -456,7 +486,7 @@ local function observe(text)
     if delay then
         session.textReadyAt = math.max(session.textReadyAt or 0, now + delay + 0.15)
         if pending and pending.woven then
-            pending.doneAt = session.textReadyAt + (pending.kind == "vigor" and 3 or 0)
+            pending.doneAt = session.textReadyAt + (pending.kind == session.rotation.recovery and 3 or 0)
         end
         if pending then pending.untilAt = math.max(pending.untilAt, session.textReadyAt + 7) end
         return
@@ -564,7 +594,7 @@ local function start()
         return say("Wait for live character and room data.")
     end
     if not tostring(status.class):lower():find("cleric", 1, true) then
-        return say("GrindSC currently supports Hand Clerics.")
+        return say("GrindSC currently supports Heart and Hand Clerics.")
     end
     if not routes[room] then return say("Start in a mapped room near Ragarn's Runes on Magick Lane.") end
     local saved = room == trainer and options.savedTraining(status.name)
@@ -646,6 +676,10 @@ function grind.resumeAfterUpdate(snapshot)
                 say("Room sharing is still on, but GrindSC could not save it for the next login.")
             end
         end
+        -- Earlier releases only supported Chi Strike and Spirit Vigor.
+        if snapshot.corridors then
+            snapshot.rotation = hasPair(snapshot.corridors, rotations.heal) and rotations.heal or rotations.strike
+        end
         begin(snapshot)
         if session then say("Resumed after update.") end
     end
@@ -703,12 +737,17 @@ function grind.command(action)
             rows[#rows + 1] = {"Activity", activity}
             rows[#rows + 1] = {"Practice room", session.home}
             rows[#rows + 1] = {"Spellcasting uses", session.uses or "Checking"}
-            rows[#rows + 1] = {"Disruption weaves", session.runes and session.runes.disruption or "Checking"}
-            rows[#rows + 1] = {"Vigor weaves", session.runes and session.runes.vigor or "Checking"}
+            if session.rotation then
+                rows[#rows + 1] = {"Practice spell", actions[session.rotation.primary].name}
+                rows[#rows + 1] = {"Recovery spell", actions[session.rotation.recovery].name}
+                for _, rune in ipairs(session.rotation.runes) do
+                    rows[#rows + 1] = {rune:gsub("^%l", string.upper) .. " weaves", session.runes and session.runes[rune] or "Checking"}
+                end
+            end
         end
         return options.statusBox("GrindSC", options.version, rows)
     end
-    say("grindsc start | stop | status | help | share [on|off] | autotrain [on|off]. Start near Ragarn's Runes with Chi Strike and Spirit Vigor prepared.")
+    say("grindsc start | stop | status | help | share [on|off] | autotrain [on|off]. Prepare Healer's Touch and Vigor Touch or Chi Strike and Spirit Vigor near Ragarn's Runes.")
 end
 
 return grind
