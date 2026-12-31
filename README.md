@@ -17,10 +17,13 @@ Start in the Herbalist or its garden, either room of Alroch’s Workshop, the ne
 ```text
 grindsc
 grindsc status
+grindsc share
 grindsc stop
 ```
 
 The bare command starts or stops the session. You can also use `grindsc start`.
+
+`grindsc share` toggles room sharing. Use `grindsc share on` or `grindsc share off` to set it directly, and `grindsc status` to check it. Sharing starts off when the package loads and carries over if an active GrindSC session resumes after an update.
 
 ## Requirements
 
@@ -35,7 +38,7 @@ The bare command starts or stops the session. You can also use `grindsc start`.
 - Confirms a rune is empty before walking to the shop. While there, it also renews the other rune if it has five or fewer weaves left. It confirms each refill before leaving.
 - Uses recent DGHUD rune and Spellcasting reports when available. If a needed report is missing or stale, GrindSC can request it directly.
 - At zero Spellcasting uses, walks to the Mages Guild trainer and sends `train raise 54`. It confirms the new rank before returning and resuming. If the game sends you to the menu for timed training, log back in on that character after training finishes. GrindSC saves the return route and resumes from the trainer.
-- Waits for a clear practice spot when other players are present. It stops if attacked or if a route, renewal, or training reply cannot be confirmed.
+- Waits for a clear practice spot. With sharing on, other players can stay in the room while you practice. GrindSC still waits if it sees a monster, and stops on damage or if a route, renewal, or training reply cannot be confirmed.
 - Works with AutoLight if it is installed and the room is too dark for the practice check.
 
 ## Updates

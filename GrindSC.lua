@@ -3,6 +3,7 @@ local say = options.say
 local grind = {}
 local session, timer, sending, resumeTimer
 local handlers = {}
+local shareRoom = false
 
 local shop, garden, trainer = 1637, 9803, 1635
 -- Links walked in the player logs, with room IDs from the map and room records.
@@ -89,9 +90,10 @@ local function inCompany(players)
     return false
 end
 
-local function blockedRoom(now)
+local function blockedRoom(now, mobPresent)
     session.private = false
-    session.checkRoomAt = now + 10
+    if mobPresent then session.roomHasMob = true end
+    if session.roomHasMob or not shareRoom then session.checkRoomAt = now + 10 end
 end
 
 local function walk(room, destination)
@@ -234,7 +236,7 @@ local function practice(fatigue, players, now, hud)
         say("A practice rune is empty. Going to Ragarn's Runes.")
         return
     end
-    if not session.private or inCompany(players) then
+    if not session.roomChecked or session.roomHasMob or (not shareRoom and (not session.private or inCompany(players))) then
         if now >= (session.checkRoomAt or 0) then return issue("look", "room") end
         return
     end
@@ -319,6 +321,7 @@ local function tick()
     if session.stage == "return" then
         if room ~= session.home then return walk(room, session.home) end
         session.stage, session.private, session.checkRoomAt = "practice", false, nil
+        session.roomChecked, session.roomHasMob = nil, nil
         say("Back at the practice spot.")
     end
     practice(tonumber(vitals.fatigue), players, now, hud)
@@ -432,9 +435,13 @@ local function observe(text)
 
     local someoneEntered = line:match("^[%a][%w' %-]+ just entered ")
     local occupants = line:match("^in the room [ia]") or line:match("^in the area [ia]")
-    if session.stage == "practice" and (someoneEntered or occupants or line:match("^you see the %d")) then
-        blockedRoom(now)
-        if pending and pending.kind == "room" then pending.occupied = true end
+    local mobPresent = line:match("^you see the %d") ~= nil
+    if session.stage == "practice" and (someoneEntered or occupants or mobPresent) then
+        blockedRoom(now, mobPresent)
+        if pending and pending.kind == "room" then
+            pending.occupied = true
+            if mobPresent then pending.mobPresent = true end
+        end
     end
     if not pending then return end
 
@@ -475,6 +482,7 @@ local function observe(text)
     end
     if kind == "room" and (line:match("^obvious exits:") or line:match("^obvious paths:")) then
         local _, _, _, players = game()
+        session.roomChecked, session.roomHasMob = true, pending.mobPresent == true
         session.private = not pending.occupied and not inCompany(players)
         if not session.private then blockedRoom(now) end
         return finish(now)
@@ -580,7 +588,10 @@ function grind.isRunning() return session ~= nil end
 
 function grind.pauseForUpdate()
     local snapshot = session
-    if snapshot then stop("Paused for update.") end
+    if snapshot then
+        snapshot.shareRoom = shareRoom
+        stop("Paused for update.")
+    end
     return snapshot
 end
 
@@ -588,6 +599,7 @@ function grind.resumeAfterUpdate(snapshot)
     local status, room = game()
     if status.name == snapshot.name and (room == snapshot.room
         or snapshot.pending and snapshot.pending.kind == "walk" and room == snapshot.pending.value) then
+        shareRoom = snapshot.shareRoom == true
         begin(snapshot)
         if session then say("Resumed after update.") end
     end
@@ -612,13 +624,21 @@ function grind.command(action)
             and not options.saveTraining(status.name, nil) then say("Could not clear the saved training return.") end
         return stop("Stopped.")
     end
+    if action == "share" or action == "share on" or action == "share off" then
+        shareRoom = action == "share on" or (action == "share" and not shareRoom)
+        if session and session.stage == "practice" then session.checkRoomAt = nil end
+        return say(shareRoom and "Room sharing ON. Practice can continue with other players present."
+            or "Room sharing OFF. Waiting for a private practice spot.")
+    end
     if action == "status" then
-        local rows = {{"Session", session and "RUNNING" or "STOPPED", session and "green" or "red"}}
+        local rows = {{"Session", session and "RUNNING" or "STOPPED", session and "green" or "red"},
+            {"Room sharing", shareRoom}}
         if session then
             local stages = {shop = "Renewing runes", ["return"] = "Returning to practice", practice = "Practicing",
                 trainer = "Going to the Mages Guild", training = "Waiting for training", ["verify training"] = "Checking new rank"}
             local activity = session.pending and session.pending.kind
-                or (session.stage == "practice" and session.private == false and "Waiting for an empty room")
+                or (session.stage == "practice" and session.roomHasMob and "Waiting for monsters to leave")
+                or (session.stage == "practice" and not shareRoom and session.private == false and "Waiting for an empty room")
                 or stages[session.stage]
             rows[#rows + 1] = {"Activity", activity}
             rows[#rows + 1] = {"Practice room", session.home}
@@ -628,7 +648,7 @@ function grind.command(action)
         end
         return options.statusBox("GrindSC", options.version, rows)
     end
-    say("grindsc [start|stop|status|help]. Start on Magick Lane near Ragarn's Runes with Chi Strike and Spirit Vigor prepared.")
+    say("grindsc [start|stop|status|help|share [on|off]]. Start on Magick Lane near Ragarn's Runes with Chi Strike and Spirit Vigor prepared.")
 end
 
 return grind

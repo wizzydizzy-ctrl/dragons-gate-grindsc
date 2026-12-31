@@ -107,11 +107,12 @@ function package.previous()
 end
 
 local abbreviate = coreClient.call("abbreviate", makeAbbreviations())
-local commands = "start stop status/stats help check update rollback"
+local commands = "start stop status/stats help check update rollback share"
+local arguments = { share = "on off" }
 
 function package.run(action)
     local problem
-    action, problem = abbreviate(action, commands)
+    action, problem = abbreviate(action, commands, arguments)
     if problem then return package.say(problem) end
     if action == "check" or action == "update" then return updater.fetch(action) end
     if action == "rollback" then return updater.rollback() end
