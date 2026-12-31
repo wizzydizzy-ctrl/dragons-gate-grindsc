@@ -96,6 +96,12 @@ local function blockedRoom(now, mobPresent)
     if session.roomHasMob or not shareRoom then session.checkRoomAt = now + 10 end
 end
 
+local function acceptRoomView(view, players, now)
+    session.roomChecked, session.roomHasMob = true, view.mobPresent == true
+    session.private = not view.occupied and not inCompany(players)
+    if not session.private then blockedRoom(now) end
+end
+
 local function walk(room, destination)
     local queue, seen, step = {room}, {[room] = true}, {}
     local index = 1
@@ -112,6 +118,7 @@ local function walk(room, destination)
     end
     step = step[destination]
     if not step then return stop("No verified route to the next room.") end
+    if session.stage == "return" and step[1] == session.home then session.returnView = {} end
     issue(step[2], "walk", step[1])
 end
 
@@ -264,6 +271,7 @@ local function tick()
         session.stage, session.room = "verify training", room
     elseif pending and pending.kind == "walk" and room == pending.value then
         session.room = room
+        if session.returnView then session.returnView.waitUntil = now + 0.75 end
         finish(now)
         pending = nil
     elseif room ~= session.room then
@@ -320,8 +328,17 @@ local function tick()
     end
     if session.stage == "return" then
         if room ~= session.home then return walk(room, session.home) end
+        local view = session.returnView
+        if view and not view.complete and now < (view.waitUntil or 0) then return end
+        session.returnView = nil
         session.stage, session.private, session.checkRoomAt = "practice", false, nil
         session.roomChecked, session.roomHasMob = nil, nil
+        local roomInfo = gmcp.Room and gmcp.Room.Info
+        local roomName = roomInfo and roomInfo.name
+        -- The move usually supplies the same complete view as a separate look.
+        if view and view.complete and type(roomName) == "string" and roomName:lower():gsub("%.$", "") == view.title then
+            acceptRoomView(view, players, now)
+        end
         say("Back at the practice spot.")
     end
     practice(tonumber(vitals.fatigue), players, now, hud)
@@ -436,6 +453,20 @@ local function observe(text)
     local someoneEntered = line:match("^[%a][%w' %-]+ just entered ")
     local occupants = line:match("^in the room [ia]") or line:match("^in the area [ia]")
     local mobPresent = line:match("^you see the %d") ~= nil
+    local exits = line:match("^obvious exits:") or line:match("^obvious paths:")
+    local view = session.returnView
+    if view then
+        local title = line:match("^%[([%a][^%]]*)%]$")
+        if title then
+            view.title, view.complete, view.occupied, view.mobPresent = title:gsub("%.$", ""), nil, nil, nil
+        elseif line:match("^it's too dark to see") or line:match("^it is too dark to see") then
+            view.title, view.complete = nil, nil
+        elseif view.title then
+            if someoneEntered or occupants or mobPresent then view.occupied = true end
+            if mobPresent then view.mobPresent = true end
+            if exits then view.complete = true end
+        end
+    end
     if session.stage == "practice" and (someoneEntered or occupants or mobPresent) then
         blockedRoom(now, mobPresent)
         if pending and pending.kind == "room" then
@@ -480,11 +511,9 @@ local function observe(text)
     if kind == "room" and (line:match("^it is too dark to see") or line:match("^it's too dark to see")) then
         return stop("Ready a light source before resuming.")
     end
-    if kind == "room" and (line:match("^obvious exits:") or line:match("^obvious paths:")) then
+    if kind == "room" and exits then
         local _, _, _, players = game()
-        session.roomChecked, session.roomHasMob = true, pending.mobPresent == true
-        session.private = not pending.occupied and not inCompany(players)
-        if not session.private then blockedRoom(now) end
+        acceptRoomView(pending, players, now)
         return finish(now)
     end
     if kind == "renew" then
@@ -578,6 +607,7 @@ event("sysDataSendRequest", function(_, command)
     if not session or sending then return end
     if session.waitingForLight and DGAutoLight and DGAutoLight.isRunning() then return end
     local verb = command:lower():match("^%s*(%a+)")
+    if verb == "look" or verb == "l" or verb == "examine" then session.returnView = nil end
     if movement[verb] or verb == "invoke" or verb == "ready" or verb == "wear"
         or verb == "shop" or verb == "train" or verb == "quit" or command:lower():match("^%s*q%s+c%s*$") then
         stop("Paused for a manual movement, spell, equipment, shop, or training command.")
