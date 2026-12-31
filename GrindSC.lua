@@ -112,18 +112,46 @@ local function canAct(now)
     return now >= math.max(session.readyAt, session.gmcpReadyAt or 0, session.textReadyAt or 0)
 end
 
-local function inCompany(players)
-    if type(players) ~= "table" then return false end
-    for key, player in pairs(players) do
+local function playerNames(players)
+    local names = {}
+    for key, player in pairs(type(players) == "table" and players or {}) do
         local name
         if type(player) == "table" then name = player.name or player.Name
         elseif type(player) == "string" then name = player
         elseif type(key) == "string" and player == true then name = key end
-        if type(name) == "string" and name ~= "" and name:lower():match("^%S+") ~= session.name:lower() then
-            return true
-        end
+        local first = type(name) == "string" and name:lower():match("^%s*([^%s]+)")
+        if first and first ~= session.name:lower() then names[first] = true end
     end
-    return false
+    return names
+end
+
+local function inCompany(players)
+    return next(playerNames(players)) ~= nil
+end
+
+-- Only read the player listing of a room view, never names in chat or descriptions.
+local function recordPlayers(view, line)
+    local list = line:match("^in the %a+ is (.+)") or line:match("^in the %a+ are (.+)")
+    if not list then return end
+    view.names = view.names or {}
+    list = list:gsub("%b()", ""):gsub(",?%s+and%s+", ", ")
+    for entry in list:gmatch("[^,]+") do
+        local first = entry:gsub("%.$", ""):match("^%s*(%S+)")
+        if first and first ~= session.name:lower() then view.names[first] = true end
+    end
+end
+
+local function circleWait(players)
+    local target = session.preferences.target
+    if not target then return "Set a circle target" end
+    local names = playerNames(players)
+    local partner = target:lower()
+    local recentView = getEpoch() <= (session.viewUntil or 0) and session.viewNames or {}
+    for name in pairs(recentView) do names[name] = true end
+    if session.partnerLeft and not recentView[partner] then return "Waiting for " .. target end
+    if not names[partner] then return "Waiting for " .. target end
+    names[partner] = nil
+    if not session.preferences.share and next(names) then return "Waiting for other players to leave" end
 end
 
 local function blockedRoom(now, mobPresent)
@@ -134,8 +162,12 @@ end
 
 local function acceptRoomView(view, players, now)
     session.roomChecked, session.roomHasMob = true, view.mobPresent == true
+    session.viewNames, session.viewUntil = view.names, now + 30
+    local target = session.preferences.target
+    if view.names and target and view.names[target:lower()] then session.partnerLeft = nil end
     session.private = not view.occupied and not inCompany(players)
     if not session.private then blockedRoom(now) end
+    if session.preferences.circle and (session.roomHasMob or circleWait(players)) then session.checkRoomAt = now + 10 end
 end
 
 local function walk(room, destination)
@@ -265,9 +297,9 @@ local function renewOrReturn(room)
     session.stage = "return"
 end
 
-local function cast(kind)
+local function cast(kind, partner)
     local slot = session.corridors[kind]
-    issue(("invoke %d at %s"):format(slot, session.name), kind, nil, 20)
+    issue(("invoke %d at %s"):format(slot, partner or session.name), kind, partner, 20)
 end
 
 local function practice(fatigue, players, now, hud)
@@ -279,14 +311,23 @@ local function practice(fatigue, players, now, hud)
         say("A practice rune is empty. Going to Ragarn's Runes.")
         return
     end
-    if not session.roomChecked or session.roomHasMob or (not session.preferences.share and (not session.private or inCompany(players))) then
-        if now >= (session.checkRoomAt or 0) then return issue("look", "room") end
+    local settings = session.preferences
+    local waiting = settings.circle and circleWait(players)
+    local occupied = not settings.circle and not settings.share and (not session.private or inCompany(players))
+    if not session.roomChecked or session.roomHasMob or waiting or occupied then
+        if now >= (session.checkRoomAt or 0) then
+            session.checkRoomAt = now + 10
+            return issue("look", "room")
+        end
         return
     end
     if session.weaves >= math.max(3, math.min(48, session.uses - 5)) or now >= session.skillAt + 240 then
         return requestReport(hud, "skill", "skill", now)
     end
     if not fatigue or fatigue < spellCost then return end
+    if settings.circle then
+        return cast(session.nextVigor == settings.target and "touch" or "heal", settings.target)
+    end
     if fatigue < fatigueThreshold then return cast(rotation.recovery) end
     cast(rotation.primary)
 end
@@ -354,6 +395,12 @@ local function tick()
         return issue("train raise 54", "train", nil, 15)
     end
     if not session.corridors then return issue("info runespells", "corridors") end
+    if session.preferences.circle then
+        if session.rotation ~= rotations.heal then
+            return stop("Circle needs Healer's Touch and Vigor Touch. Use grindsc circle off for solo practice.")
+        end
+        if not session.preferences.target and session.stage == "practice" then return end
+    end
     readHudRunes(hud, now)
     if not session.runes then
         -- DGHUD normally refreshes after the merchant receipt. Give it time to publish.
@@ -371,7 +418,7 @@ local function tick()
         if view and not view.complete and now < (view.waitUntil or 0) then return end
         session.returnView = nil
         session.stage, session.private, session.checkRoomAt = "practice", false, nil
-        session.roomChecked, session.roomHasMob = nil, nil
+        session.roomChecked, session.roomHasMob, session.viewNames = nil, nil, nil
         local roomInfo = gmcp.Room and gmcp.Room.Info
         local roomName = roomInfo and roomInfo.name
         -- The move usually supplies the same complete view as a separate look.
@@ -431,6 +478,11 @@ end
 
 local function observeCast(pending, line, now)
     local spell = actions[pending.kind]
+    if pending.value and not pending.woven and (line == "i don't see what you are referring to."
+        or line:match("^i see no ") or line:match("^you don't see ") or line:match("^you do not see ")) then
+        session.roomChecked, session.viewNames, session.checkRoomAt, session.partnerLeft = nil, nil, now + 3, true
+        return finish(now)
+    end
     if line:find("don't have the required runes or charges", 1, true) then
         if session.runeRejected then return stop("The game still reports missing runes. Check your prepared spells.") end
         session.runes, session.runeRejected = nil, true
@@ -439,6 +491,10 @@ local function observeCast(pending, line, now)
     end
     if line:match("^weaving those runes cost you %d+ fps?%.$") and not pending.woven then
         pending.woven, session.runeRejected = true, nil
+        -- Bind the step to the actual cast, even when settings change during roundtime.
+        if pending.value and session.preferences.circle and pending.value == session.preferences.target then
+            session.nextVigor = pending.kind == "heal" and pending.value or nil
+        end
         session.weaves = session.weaves + 1
         session.lastWeaveAt, session.runeAt = now, now
         session.runesEstimated = true
@@ -493,6 +549,18 @@ local function observe(text)
     end
 
     local someoneEntered = line:match("^[%a][%w' %-]+ just entered ")
+    local leaving = line:match("^([a-z'%-]+) just went ") or line:match("^([a-z'%-]+) just left")
+        or line:match("^([a-z'%-]+) leaves ") or line:match("^%*%*%s+([a-z'%-]+) .-has left the world%.")
+    if session.preferences.circle and session.stage == "practice" then
+        local departed = leaving and session.preferences.target and leaving == session.preferences.target:lower()
+        if departed then
+            session.partnerLeft = true
+            if pending and pending.kind == "room" then pending.names = nil end
+        end
+        if departed or someoneEntered then
+            session.roomChecked, session.viewNames, session.checkRoomAt = nil, nil, now + 0.5
+        end
+    end
     local occupants = line:match("^in the room [ia]") or line:match("^in the area [ia]")
     local mobPresent = line:match("^you see the %d") ~= nil
     local exits = line:match("^obvious exits:") or line:match("^obvious paths:")
@@ -500,19 +568,21 @@ local function observe(text)
     if view then
         local title = line:match("^%[([%a][^%]]*)%]$")
         if title then
-            view.title, view.complete, view.occupied, view.mobPresent = title:gsub("%.$", ""), nil, nil, nil
+            view.title, view.complete, view.occupied, view.mobPresent, view.names = title:gsub("%.$", ""), nil, nil, nil, nil
         elseif line:match("^it's too dark to see") or line:match("^it is too dark to see") then
             view.title, view.complete = nil, nil
         elseif view.title then
+            if occupants then recordPlayers(view, line) end
             if someoneEntered or occupants or mobPresent then view.occupied = true end
             if mobPresent then view.mobPresent = true end
             if exits then view.complete = true end
         end
     end
     if session.stage == "practice" and (someoneEntered or occupants or mobPresent) then
-        blockedRoom(now, mobPresent)
+        if not session.preferences.circle or mobPresent then blockedRoom(now, mobPresent) end
         if pending and pending.kind == "room" then
             pending.occupied = true
+            if occupants then recordPlayers(pending, line) end
             if mobPresent then pending.mobPresent = true end
         end
     end
@@ -524,7 +594,7 @@ local function observe(text)
         if line == "there you are given advanced instruction in the spellcasting skill until your return." then
             session.stage, session.trainingRank = "training", session.rank
             session.trainingDeadline = now + 30
-            if not options.saveTraining(session.name, session.home, session.rank) then
+            if not options.saveTraining(session.name, session.home, session.rank, session.nextVigor) then
                 say("Could not save the return route if training logs you out.")
             end
             return finish(now)
@@ -597,11 +667,13 @@ local function start()
         return say("GrindSC currently supports Heart and Hand Clerics.")
     end
     if not routes[room] then return say("Start in a mapped room near Ragarn's Runes on Magick Lane.") end
+    local settings = characterPreferences(status.name)
+    if settings.circle and not settings.target then return say("Set a partner with grindsc target <name> before starting.") end
     local saved = room == trainer and options.savedTraining(status.name)
     if saved and routes[saved.home] and saved.rank then
         local now = getEpoch()
         begin({name = status.name, room = room, home = saved.home, stage = "training",
-            trainingRank = saved.rank, trainingCheckAt = now + 0.75, trainingDeadline = now + 30,
+            trainingRank = saved.rank, nextVigor = saved.nextVigor, trainingCheckAt = now + 0.75, trainingDeadline = now + 30,
             readyAt = now + 0.2, weaves = 0, renewed = {}})
         if session then say("Checking the completed Spellcasting training before returning to practice.") end
         return
@@ -642,7 +714,16 @@ end)
 event("gmcp.Room.Players", function()
     if not session or session.stage ~= "practice" then return end
     local _, room, _, players = game()
-    if room ~= session.home or not inCompany(players) then return end
+    if room ~= session.home then return end
+    if session.preferences.circle then
+        -- Repeated player reports must not cause a stream of look commands.
+        session.viewNames = nil
+        local partner = session.preferences.target
+        if partner and playerNames(players)[partner:lower()] then session.partnerLeft = nil end
+        if session.pending and session.pending.kind == "room" then session.pending.names = nil end
+        return
+    end
+    if not inCompany(players) then return end
     if session.pending and session.pending.kind == "room" then session.pending.occupied = true end
     blockedRoom(getEpoch())
 end)
@@ -692,6 +773,13 @@ function grind.dispose()
     for _, id in ipairs(handlers) do killAnonymousEventHandler(id) end
 end
 
+local function resetCircle()
+    if session then
+        session.nextVigor, session.partnerLeft, session.viewNames = nil, nil, nil
+        session.roomChecked, session.checkRoomAt = nil, nil
+    end
+end
+
 function grind.command(action)
     if action == "" then action = session and "stop" or "start" end
     if action == "start" then
@@ -705,20 +793,48 @@ function grind.command(action)
         return stop("Stopped.")
     end
     local command, mode = action:match("^(%a+) ?(.*)$")
-    if (command == "share" or command == "autotrain") and (mode == "" or mode == "on" or mode == "off") then
+    if command == "target" then
+        local status = game()
+        local settings = characterPreferences(status.name)
+        if not settings then return say("Enter the game before choosing a partner.") end
+        if mode == "" then return say("Circle target is " .. (settings.target or "unset") .. ".") end
+        if #mode > 48 or not mode:match("^[a-z][a-z'%-]*$") or mode == status.name:lower() then
+            return say("Use grindsc target <another player's first name>.")
+        end
+        local prior = settings.target
+        settings.target = mode:gsub("^%l", string.upper)
+        if not options.savePreferences(status.name, settings) then
+            settings.target = prior
+            return say("Could not save the circle target.")
+        end
+        if settings.circle and settings.target ~= prior then resetCircle() end
+        return say("Circle target is " .. settings.target .. "." .. (settings.circle and "" or " Circle is off."))
+    end
+    if (command == "share" or command == "autotrain" or command == "circle")
+        and (mode == "" or mode == "on" or mode == "off") then
         local status = game()
         local settings = characterPreferences(status.name)
         if not settings then return say("Enter the game before changing GrindSC settings.") end
-        local field = command == "share" and "share" or "autoTrain"
+        local field = command == "autotrain" and "autoTrain" or command
         local enabled = mode == "on" or (mode == "" and not settings[field])
+        if command == "circle" and enabled and session and session.rotation == rotations.strike then
+            return say("Circle requires Healer's Touch and Vigor Touch.")
+        end
         local previous = settings[field]
         settings[field] = enabled
         if not options.savePreferences(status.name, settings) then
             settings[field] = previous
             return say("Could not save GrindSC settings.")
         end
+        if command == "circle" then
+            if previous ~= enabled then resetCircle() end
+            if not enabled then return say("Circle OFF. Solo practice restored.") end
+            if not settings.target then return say("Circle ON. Set a partner with grindsc target <name>.") end
+            return say("Circle ON. Alternating Heal and Vigor on " .. settings.target .. ".")
+        end
         if command == "autotrain" then return say(enabled and "Auto-train ON." or "Auto-train OFF. GrindSC stops at zero uses.") end
         if session and session.name == status.name and session.stage == "practice" then session.checkRoomAt = nil end
+        if settings.circle and not enabled then return say("Room sharing OFF. Only your circle target may stay.") end
         return say(enabled and "Room sharing ON. Practice can continue with other players present."
             or "Room sharing OFF. Waiting for a private practice spot.")
     end
@@ -726,15 +842,20 @@ function grind.command(action)
         local status = game()
         local settings = characterPreferences(status.name) or {share = false, autoTrain = true}
         local rows = {{"Session", session and "RUNNING" or "STOPPED", session and "green" or "red"},
-            {"Room sharing", settings.share}, {"Auto-train", settings.autoTrain}}
+            {"Room sharing", settings.share}, {"Auto-train", settings.autoTrain},
+            {"Circle", settings.circle == true}, {"Circle target", settings.target or "Unset"}}
         if session then
             local stages = {shop = "Renewing runes", ["return"] = "Returning to practice", practice = "Practicing",
                 trainer = "Going to the Mages Guild", training = "Waiting for training", ["verify training"] = "Checking new rank"}
             local activity = session.pending and session.pending.kind
                 or (session.stage == "practice" and session.roomHasMob and "Waiting for monsters to leave")
-                or (session.stage == "practice" and not session.preferences.share and session.private == false and "Waiting for an empty room")
+                or (session.stage == "practice" and settings.circle and circleWait(gmcp.Room and gmcp.Room.Players))
+                or (session.stage == "practice" and not settings.circle and not settings.share and session.private == false and "Waiting for an empty room")
                 or stages[session.stage]
             rows[#rows + 1] = {"Activity", activity}
+            if settings.circle and settings.target then
+                rows[#rows + 1] = {"Next in circle", session.nextVigor == settings.target and "Vigor" or "Heal"}
+            end
             rows[#rows + 1] = {"Practice room", session.home}
             rows[#rows + 1] = {"Spellcasting uses", session.uses or "Checking"}
             if session.rotation then
@@ -747,7 +868,7 @@ function grind.command(action)
         end
         return options.statusBox("GrindSC", options.version, rows)
     end
-    say("grindsc start | stop | status | help | share [on|off] | autotrain [on|off]. Prepare Healer's Touch and Vigor Touch or Chi Strike and Spirit Vigor near Ragarn's Runes.")
+    say("grindsc start | stop | status | help | share [on|off] | autotrain [on|off] | circle [on|off] | target <name>. Prepare Healer's Touch and Vigor Touch or Chi Strike and Spirit Vigor near Ragarn's Runes.")
 end
 
 return grind

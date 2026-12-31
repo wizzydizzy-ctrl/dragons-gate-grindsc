@@ -10,7 +10,10 @@ function echo(s) output = output .. s end
 function tempTimer(_, fn) tick = fn; return 1 end
 function killTimer() tick = nil end
 function tempRegexTrigger(_, fn) receive = fn; return 1 end
-function registerAnonymousEventHandler() return 1 end
+local handlers = {}
+function registerAnonymousEventHandler(event, fn) handlers[event]=fn; return 1 end
+function killAnonymousEventHandler() end
+function killTrigger() end
 function send(cmd) queue[#queue+1] = cmd end
 assert(loadfile(arg[1]))()
 local sc = DGCombatPackages.entries.GrindSC
@@ -112,3 +115,106 @@ assert(not sc.isRunning() and #queue==0)
 sc.run("autotrain off"); sc.run("start"); expect("skill"); reply("Spellcasting 0 8")
 advance(); assert(not sc.isRunning() and #queue==0)
 print("PASS: Heart, Hand, timing, HUD, slots, renewal boundary, trainer, return, incomplete pair and auto-train off")
+
+-- Circle settings and the named partner are private to the current character.
+local function occupants(line)
+    expect("look"); reply(line, "Obvious exits: north* south*.")
+end
+local function players(names)
+    gmcp.Room.Players=names
+    handlers["gmcp.Room.Players"]()
+end
+local function reload()
+    assert(loadfile(arg[1]))()
+    sc=DGCombatPackages.entries.GrindSC
+end
+local function practiceCircle()
+    sc.run("start"); expect("skill"); reply("Spellcasting 500 11"); heart()
+end
+sc.run("autotrain on"); sc.run("cir")
+sc.run("target tester"); sc.run("target Partner extra"); sc.run("target test;look")
+sc.run("start")
+assert(not sc.isRunning() and #queue==0)
+sc.run("tar partner")
+reload()
+output=""; sc.run("status")
+assert(output:find("Partner") and output:match("Circle +ON") and output:match("Room sharing +OFF"), output)
+practiceCircle(); runes(1,10)
+occupants("In the room is Partnered the Leuian.")
+for i=1,16 do players({}); advance() end
+assert(#queue==0)
+players({{name="Partner Example"},{name="Visitor"}})
+occupants("In the area are Partner the Leuian and Visitor the Draco.")
+players({Partner=true})
+vitals.fatigue=2
+for i=1,10 do advance() end
+assert(#queue==0)
+vitals.fatigue=3
+expect("invoke 1 at Partner")
+weave(3)
+local snapshotCircle=sc.pauseForUpdate()
+reload()
+sc.resumeAfterUpdate(snapshotCircle)
+runes(0,10)
+expect("go door",1637)
+expect("shop renew heal"); reply("The heal rune has been renewed as requested.")
+runes(100,10)
+expect("shop renew vigor"); reply("The vigor rune has been renewed as requested.")
+runes(100,100)
+expect("go door",9802)
+players({})
+view()
+for i=1,8 do advance() end
+assert(#queue==0)
+reply("Partner just entered from the south.")
+occupants("In the room is Partner the Leuian.")
+expect("invoke 2 at Partner")
+weave(4)
+reply("The bluish glow upon your fingertips slowly fades away.")
+vitals.fatigue=18
+expect("invoke 1 at Partner")
+weave(3)
+reply("Partner just went south.")
+view()
+for i=1,10 do advance() end
+assert(#queue==0)
+players({"Partner"})
+expect("invoke 2 at Partner")
+reply("You don't have the required runes or charges.")
+runes(97,98)
+expect("invoke 2 at Partner")
+weave(4)
+reply("The bluish glow upon your fingertips slowly fades away.")
+expect("invoke 1 at Partner")
+weave(3)
+reply("You are ready to train your skill in Spellcasting.")
+expect("north",9801); expect("north",9800); expect("go gate",9804)
+expect("go arch",1636); expect("south",1635)
+expect("train raise 54")
+reply("There you are given advanced instruction in the Spellcasting skill until your return.",
+      "As this character is out-of-play until tomorrow...")
+reload()
+sc.run("start"); expect("skill"); reply("Spellcasting 600 12")
+heart(); runes(96,97)
+expect("north",1636); expect("go arch",9804); expect("go gate",9800)
+expect("south",9801); expect("south",9802); view()
+expect("invoke 2 at Partner")
+weave(4); reply("The bluish glow upon your fingertips slowly fades away.")
+sc.run("circle on")
+expect("invoke 1 at Partner")
+weave(3); sc.run("share on"); sc.run("target Newname")
+players({{Name="Newname"},"Partner"})
+view(); expect("invoke 1 at Newname")
+weave(3); sc.run("circle off")
+view(); expect("invoke 2 at Tester"); sc.run("stop")
+gmcp.Char.Status.name="Another"
+output=""; sc.run("status")
+assert(output:match("Circle +OFF") and output:match("Circle target +Unset"),output)
+gmcp.Char.Status.name="Tester"
+reload(); output=""; sc.run("status")
+assert(output:match("Circle +OFF") and output:match("Circle target +Newname"),output)
+local old=assert(io.open(arg[2].."/DragonGateCombat/GrindSC/preferences-tester.txt","w"))
+old:write("1 0\n"); old:close()
+reload(); output=""; sc.run("status")
+assert(output:match("Circle +OFF") and output:match("Auto%-train +OFF") and output:match("Room sharing +ON"),output)
+print("PASS: circle alternation, presence, fatigue, retry, renewal, training, targeting and saved preferences")

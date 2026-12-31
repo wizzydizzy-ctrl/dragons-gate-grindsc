@@ -63,8 +63,8 @@ local function savedTraining(player)
     if not file then return end
     local data = file:read(80)
     file:close()
-    local home, rank = (data or ""):match("^(%d+) (%d+)\n$")
-    if home then return {home = tonumber(home), rank = tonumber(rank)} end
+    local home, rank, nextVigor = (data or ""):match("^(%d+) (%d+) ?([%a'%-]*)\n$")
+    if home then return {home = tonumber(home), rank = tonumber(rank), nextVigor = nextVigor ~= "" and nextVigor or nil} end
 end
 
 local function writeCharacterFile(path, data)
@@ -76,24 +76,28 @@ local function writeCharacterFile(path, data)
     return wrote and closed and os.rename(path .. ".tmp", path)
 end
 
-local function saveTraining(player, home, rank)
+local function saveTraining(player, home, rank, nextVigor)
     local path = trainingPath(player)
     if not home then return not savedTraining(player) or os.remove(path) end
-    return writeCharacterFile(path, ("%d %d\n"):format(home, rank))
+    return writeCharacterFile(path, ("%d %d%s\n"):format(home, rank, nextVigor and " " .. nextVigor or ""))
 end
 
 local function loadPreferences(player)
     local path = characterPath(player, "preferences")
     local file = path and io.open(path, "r")
     if not file then return end
-    local data = file:read(8)
+    local data = file:read(128) or ""
     file:close()
-    local sharing, training = (data or ""):match("^([01]) ([01])\n$")
-    if sharing then return {share = sharing == "1", autoTrain = training == "1"} end
+    local sharing, training, extra = data:match("^([01]) ([01])(.-)\n$")
+    if not sharing then return end
+    local circle, target = extra:match("^ ([01]) ?([A-Za-z'%-]*)$")
+    if target and (not target:match("^[A-Za-z]") or target:lower() == player:lower()) then target = nil end
+    return {share = sharing == "1", autoTrain = training == "1", circle = circle == "1", target = target}
 end
 
 local function savePreferences(player, preferences)
-    local data = ("%d %d\n"):format(preferences.share and 1 or 0, preferences.autoTrain and 1 or 0)
+    local data = ("%d %d %d%s\n"):format(preferences.share and 1 or 0, preferences.autoTrain and 1 or 0,
+        preferences.circle and 1 or 0, preferences.target and " " .. preferences.target or "")
     return writeCharacterFile(characterPath(player, "preferences"), data)
 end
 
@@ -135,8 +139,8 @@ function package.previous()
 end
 
 local abbreviate = coreClient.call("abbreviate", makeAbbreviations())
-local commands = "start stop status/stats help check update rollback share autotrain/auto-train"
-local arguments = { share = "on off", autotrain = "on off" }
+local commands = "start stop status/stats help check update rollback share autotrain/auto-train circle target"
+local arguments = { share = "on off", autotrain = "on off", circle = "on off" }
 
 function package.run(action)
     local problem
