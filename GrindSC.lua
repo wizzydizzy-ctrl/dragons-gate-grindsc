@@ -3,7 +3,7 @@ local say = options.say
 local grind = {}
 local session, timer, sending, resumeTimer
 local handlers = {}
-local shareRoom = false
+local preferences = {}
 
 local shop, garden, trainer = 1637, 9803, 1635
 -- Links walked in the player logs, with room IDs from the map and room records.
@@ -26,7 +26,7 @@ local actions = {
     vigor = {name = "Spirit Vigor", rune = "vigor", delay = 12},
 }
 local fatigueThreshold, spellCost = 20, 3
-local runeNames, topUpAt = {"disruption", "vigor"}, 5
+local runeNames, topUpAt = {"disruption", "vigor"}, 10
 local movement = {
     n=true, s=true, e=true, w=true, ne=true, nw=true, se=true, sw=true, u=true, d=true, ["in"]=true,
     north=true, south=true, east=true, west=true, northeast=true, northwest=true,
@@ -37,6 +37,15 @@ local function game()
     local char = gmcp and gmcp.Char or {}
     local room = gmcp and gmcp.Room or {}
     return char.Status or {}, tonumber(room.Info and room.Info.num), char.Vitals or {}, room.Players
+end
+
+local function characterPreferences(player)
+    if type(player) ~= "string" or not player:match("^[A-Za-z][A-Za-z'%-]*$") then return end
+    local key = player:lower()
+    if not preferences[key] then
+        preferences[key] = options.loadPreferences(player) or {share = false, autoTrain = true}
+    end
+    return preferences[key]
 end
 
 local function stop(reason)
@@ -93,7 +102,7 @@ end
 local function blockedRoom(now, mobPresent)
     session.private = false
     if mobPresent then session.roomHasMob = true end
-    if session.roomHasMob or not shareRoom then session.checkRoomAt = now + 10 end
+    if session.roomHasMob or not session.preferences.share then session.checkRoomAt = now + 10 end
 end
 
 local function acceptRoomView(view, players, now)
@@ -243,7 +252,7 @@ local function practice(fatigue, players, now, hud)
         say("A practice rune is empty. Going to Ragarn's Runes.")
         return
     end
-    if not session.roomChecked or session.roomHasMob or (not shareRoom and (not session.private or inCompany(players))) then
+    if not session.roomChecked or session.roomHasMob or (not session.preferences.share and (not session.private or inCompany(players))) then
         if now >= (session.checkRoomAt or 0) then return issue("look", "room") end
         return
     end
@@ -305,6 +314,9 @@ local function tick()
             return requestReport(hud, "skill", "skill", now)
         end
         if not session.skillAt then return requestReport(hud, "skill", "skill", now) end
+    end
+    if (session.trainReady or session.stage == "trainer") and not session.preferences.autoTrain then
+        return stop("Spellcasting is ready to train. Auto-train is off. Train manually or enable it before restarting.")
     end
     if session.trainReady then
         session.stage, session.trainReady = "trainer", nil
@@ -540,6 +552,7 @@ local function begin(state)
     if DGItemTools and DGItemTools.isRunning() then return say("Stop the active item script first.") end
     if OldCemeteryHunt and OldCemeteryHunt.running then return say("Stop TheHunt first.") end
     if GrindShield and GrindShield.isRunning and GrindShield.isRunning() then return say("Stop GrindShield first.") end
+    state.preferences = characterPreferences(state.name)
     session = state
     timer = tempTimer(0.2, tick, true)
 end
@@ -618,10 +631,7 @@ function grind.isRunning() return session ~= nil end
 
 function grind.pauseForUpdate()
     local snapshot = session
-    if snapshot then
-        snapshot.shareRoom = shareRoom
-        stop("Paused for update.")
-    end
+    if snapshot then stop("Paused for update.") end
     return snapshot
 end
 
@@ -629,7 +639,13 @@ function grind.resumeAfterUpdate(snapshot)
     local status, room = game()
     if status.name == snapshot.name and (room == snapshot.room
         or snapshot.pending and snapshot.pending.kind == "walk" and room == snapshot.pending.value) then
-        shareRoom = snapshot.shareRoom == true
+        if not snapshot.preferences and snapshot.shareRoom == true then
+            local settings = characterPreferences(snapshot.name)
+            settings.share = true
+            if not options.savePreferences(snapshot.name, settings) then
+                say("Room sharing is still on, but GrindSC could not save it for the next login.")
+            end
+        end
         begin(snapshot)
         if session then say("Resumed after update.") end
     end
@@ -654,21 +670,35 @@ function grind.command(action)
             and not options.saveTraining(status.name, nil) then say("Could not clear the saved training return.") end
         return stop("Stopped.")
     end
-    if action == "share" or action == "share on" or action == "share off" then
-        shareRoom = action == "share on" or (action == "share" and not shareRoom)
-        if session and session.stage == "practice" then session.checkRoomAt = nil end
-        return say(shareRoom and "Room sharing ON. Practice can continue with other players present."
+    local command, mode = action:match("^(%a+) ?(.*)$")
+    if (command == "share" or command == "autotrain") and (mode == "" or mode == "on" or mode == "off") then
+        local status = game()
+        local settings = characterPreferences(status.name)
+        if not settings then return say("Enter the game before changing GrindSC settings.") end
+        local field = command == "share" and "share" or "autoTrain"
+        local enabled = mode == "on" or (mode == "" and not settings[field])
+        local previous = settings[field]
+        settings[field] = enabled
+        if not options.savePreferences(status.name, settings) then
+            settings[field] = previous
+            return say("Could not save GrindSC settings.")
+        end
+        if command == "autotrain" then return say(enabled and "Auto-train ON." or "Auto-train OFF. GrindSC stops at zero uses.") end
+        if session and session.name == status.name and session.stage == "practice" then session.checkRoomAt = nil end
+        return say(enabled and "Room sharing ON. Practice can continue with other players present."
             or "Room sharing OFF. Waiting for a private practice spot.")
     end
     if action == "status" then
+        local status = game()
+        local settings = characterPreferences(status.name) or {share = false, autoTrain = true}
         local rows = {{"Session", session and "RUNNING" or "STOPPED", session and "green" or "red"},
-            {"Room sharing", shareRoom}}
+            {"Room sharing", settings.share}, {"Auto-train", settings.autoTrain}}
         if session then
             local stages = {shop = "Renewing runes", ["return"] = "Returning to practice", practice = "Practicing",
                 trainer = "Going to the Mages Guild", training = "Waiting for training", ["verify training"] = "Checking new rank"}
             local activity = session.pending and session.pending.kind
                 or (session.stage == "practice" and session.roomHasMob and "Waiting for monsters to leave")
-                or (session.stage == "practice" and not shareRoom and session.private == false and "Waiting for an empty room")
+                or (session.stage == "practice" and not session.preferences.share and session.private == false and "Waiting for an empty room")
                 or stages[session.stage]
             rows[#rows + 1] = {"Activity", activity}
             rows[#rows + 1] = {"Practice room", session.home}
@@ -678,7 +708,7 @@ function grind.command(action)
         end
         return options.statusBox("GrindSC", options.version, rows)
     end
-    say("grindsc [start|stop|status|help|share [on|off]]. Start on Magick Lane near Ragarn's Runes with Chi Strike and Spirit Vigor prepared.")
+    say("grindsc start | stop | status | help | share [on|off] | autotrain [on|off]. Start near Ragarn's Runes with Chi Strike and Spirit Vigor prepared.")
 end
 
 return grind

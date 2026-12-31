@@ -46,13 +46,20 @@ if not config.version then
 end
 
 if entries[name] then entries[name].dispose() end
+local function characterPath(player, kind)
+    if type(player) == "string" and player:match("^[A-Za-z][A-Za-z'%-]*$") then
+        return package.directory .. "/" .. kind .. "-" .. player:lower() .. ".txt"
+    end
+end
+
 local function trainingPath(player)
-    return package.directory .. "/training-" .. player:lower() .. ".txt"
+    return characterPath(player, "training")
 end
 
 local function savedTraining(player)
-    if type(player) ~= "string" or not player:match("^[A-Za-z][A-Za-z'%-]*$") then return end
-    local file = io.open(trainingPath(player), "r")
+    local path = trainingPath(player)
+    if not path then return end
+    local file = io.open(path, "r")
     if not file then return end
     local data = file:read(80)
     file:close()
@@ -60,15 +67,34 @@ local function savedTraining(player)
     if home then return {home = tonumber(home), rank = tonumber(rank)} end
 end
 
-local function saveTraining(player, home, rank)
-    if not home then return not savedTraining(player) or os.remove(trainingPath(player)) end
-    if not package.ensureDirectory() then return false end
-    local path = trainingPath(player)
+local function writeCharacterFile(path, data)
+    if not path or not package.ensureDirectory() then return false end
     local file = io.open(path .. ".tmp", "w")
     if not file then return false end
-    local wrote = file:write(("%d %d\n"):format(home, rank))
+    local wrote = file:write(data)
     local closed = file:close()
     return wrote and closed and os.rename(path .. ".tmp", path)
+end
+
+local function saveTraining(player, home, rank)
+    local path = trainingPath(player)
+    if not home then return not savedTraining(player) or os.remove(path) end
+    return writeCharacterFile(path, ("%d %d\n"):format(home, rank))
+end
+
+local function loadPreferences(player)
+    local path = characterPath(player, "preferences")
+    local file = path and io.open(path, "r")
+    if not file then return end
+    local data = file:read(8)
+    file:close()
+    local sharing, training = (data or ""):match("^([01]) ([01])\n$")
+    if sharing then return {share = sharing == "1", autoTrain = training == "1"} end
+end
+
+local function savePreferences(player, preferences)
+    local data = ("%d %d\n"):format(preferences.share and 1 or 0, preferences.autoTrain and 1 or 0)
+    return writeCharacterFile(characterPath(player, "preferences"), data)
 end
 
 local engine = makeEngine({
@@ -77,6 +103,8 @@ local engine = makeEngine({
     say = package.say,
     savedTraining = savedTraining,
     saveTraining = saveTraining,
+    loadPreferences = loadPreferences,
+    savePreferences = savePreferences,
 })
 package.isRunning = engine.isRunning
 package.pauseForUpdate = engine.pauseForUpdate
@@ -107,8 +135,8 @@ function package.previous()
 end
 
 local abbreviate = coreClient.call("abbreviate", makeAbbreviations())
-local commands = "start stop status/stats help check update rollback share"
-local arguments = { share = "on off" }
+local commands = "start stop status/stats help check update rollback share autotrain/auto-train"
+local arguments = { share = "on off", autotrain = "on off" }
 
 function package.run(action)
     local problem
